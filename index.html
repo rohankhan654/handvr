@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Hand VR</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:-apple-system,sans-serif;overflow:hidden}
+canvas{width:100%;height:100%;display:block;touch-action:none}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#10243a;text-align:center;padding:20px}
+button{font-size:18px;padding:14px 24px;border:0;border-radius:30px;background:#7fe0d0;color:#06201c}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<video id="v" playsinline muted autoplay style="position:fixed;width:1px;height:1px;opacity:0"></video>
+<div id="ui">
+  <p id="msg">Pinch to drag the window. Pinch with both hands to zoom.</p>
+  <button data-vr="0">Start on phone screen</button>
+  <button data-vr="1">Start in VR box</button>
+</div>
+<script type="module">
+const c=document.getElementById('c'),x=c.getContext('2d'),v=document.getElementById('v'),msg=document.getElementById('msg');
+const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let vr=false,hands=[],tracker,last=-1;
+const win={x:.5,y:.45,s:1};
+let drag=null,zoom=null;
+
+async function start(mode){
+  vr=mode; msg.textContent='Loading, please wait…';
+  try{
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:480},audio:false});
+    await v.play();
+    const {FilesetResolver,HandLandmarker}=await import(base+'/vision_bundle.mjs');
+    const files=await FilesetResolver.forVisionTasks(base+'/wasm');
+    tracker=await HandLandmarker.createFromOptions(files,{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+      runningMode:'VIDEO',numHands:2});
+    document.getElementById('ui').remove();
+    loop();
+  }catch(e){msg.textContent='Could not start: '+e.message+'. Allow the camera and reload.'}
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>start(b.dataset.vr==='1'));
+
+function loop(){
+  const W=c.width=innerWidth*1.5,H=c.height=innerHeight*1.5;
+  if(v.currentTime!==last){
+    last=v.currentTime;
+    hands=tracker.detectForVideo(v,performance.now()).landmarks;
+  }
+  const w=vr?W/2:W;
+  const k=Math.max(w/v.videoWidth,H/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;
+  const map=p=>({x:((w-vw)/2+p.x*vw)/w,y:((H-vh)/2+p.y*vh)/H});
+  const pinches=[];
+  for(const h of hands){
+    const d=(a,b)=>Math.hypot((h[a].x-h[b].x)*v.videoWidth,(h[a].y-h[b].y)*v.videoHeight);
+    if(d(4,8)<d(0,9)*.3) pinches.push(map({x:(h[4].x+h[8].x)/2,y:(h[4].y+h[8].y)/2}));
+  }
+  gesture(pinches,w,H);
+  for(let eye=0;eye<(vr?2:1);eye++){
+    x.save();x.translate(eye*w,0);x.beginPath();x.rect(0,0,w,H);x.clip();
+    x.drawImage(v,(w-vw)/2,(H-vh)/2,vw,vh);
+    const ww=w*.5*win.s,wh=ww*.6,left=win.x*w-ww/2,top=win.y*H-wh/2;
+    x.fillStyle=drag?'rgba(127,224,208,.85)':'rgba(16,36,58,.8)';
+    x.fillRect(left,top,ww,wh);
+    x.fillStyle='#fff';x.textAlign='center';x.font=`${ww*.08}px sans-serif`;
+    x.fillText('My window  '+Math.round(win.s*100)+'%',win.x*w,win.y*H);
+    x.fillStyle='#7fe0d0';
+    for(const h of hands) for(const p of h){const q=map(p);x.fillRect(q.x*w-3,q.y*H-3,6,6)}
+    x.restore();
+  }
+  requestAnimationFrame(loop);
+}
+
+function gesture(p,w,H){
+  if(p.length===2){
+    drag=null;
+    const dist=Math.hypot((p[0].x-p[1].x)*w,(p[0].y-p[1].y)*H)||1;
+    zoom??={dist,s:win.s};
+    win.s=Math.min(2,Math.max(.4,zoom.s*dist/zoom.dist));
+    return;
+  }
+  zoom=null;
+  if(p.length!==1){drag=null;return}
+  const q=p[0],hw=.25*win.s,hh=w*.15*win.s/H;
+  if(!drag&&Math.abs(q.x-win.x)<hw&&Math.abs(q.y-win.y)<hh) drag={x:win.x-q.x,y:win.y-q.y};
+  if(drag){win.x=q.x+drag.x;win.y=q.y+drag.y}
+}
+</script>
+</body>
+</html>
