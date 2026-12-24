@@ -1,92 +1,164 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Hand VR</title>
 <style>
-html,body{margin:0;height:100%;background:#000;color:#fff;font-family:-apple-system,sans-serif;overflow:hidden}
-canvas{width:100%;height:100%;display:block;touch-action:none}
-#ui{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#10243a;text-align:center;padding:20px}
-button{font-size:18px;padding:14px 24px;border:0;border-radius:30px;background:#7fe0d0;color:#06201c}
-</style>
-</head>
-<body>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:-apple-system,sans-serif}
+video,canvas{position:fixed;top:0;height:100%;touch-action:none}
+video{object-fit:cover;width:100%;left:0}
+canvas{left:0;width:100%}
+.vr #v{width:50%}.vr #v2{width:50%;left:50%;display:block}#v2{display:none}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;background:linear-gradient(160deg,#17334f,#08111d);text-align:center;padding:24px}
+button,input{font-size:18px;padding:13px 22px;border-radius:30px;border:0}
+button{background:#fff;color:#08111d;width:240px}input{width:90px;text-align:center}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><video id="v2" playsinline muted autoplay></video>
 <canvas id="c"></canvas>
-<video id="v" playsinline muted autoplay style="position:fixed;width:1px;height:1px;opacity:0"></video>
 <div id="ui">
-  <p id="msg">Pinch to drag the window. Pinch with both hands to zoom.</p>
-  <button data-vr="0">Start on phone screen</button>
-  <button data-vr="1">Start in VR box</button>
-</div>
+<h1>Hand VR</h1>
+<label>Phone height from floor (cm)<br><input id="h" type="number" value="130"></label>
+<button data-vr="0">Start on phone</button><button data-vr="1">Start in VR box</button>
+<p id="msg">Allow both camera and motion.</p></div>
 <script type="module">
-const c=document.getElementById('c'),x=c.getContext('2d'),v=document.getElementById('v'),msg=document.getElementById('msg');
+const $=i=>document.getElementById(i),v=$('v'),c=$('c'),x=c.getContext('2d'),msg=$('msg');
 const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-let vr=false,hands=[],tracker,last=-1;
-const win={x:.5,y:.45,s:1};
-let drag=null,zoom=null;
+let vr=false,R=null,tracker,hands=[],lastDet=0,height=130,measure=false,pts=[],wins=[],active=null,drag=null,zoom=null,was=false;
+let W,H,EW,f;
+
+addEventListener('deviceorientation',e=>{
+  if(e.beta==null)return;
+  const r=Math.PI/180,a=e.alpha*r,b=e.beta*r,g=e.gamma*r;
+  const cA=Math.cos(a),sA=Math.sin(a),cB=Math.cos(b),sB=Math.sin(b),cG=Math.cos(g),sG=Math.sin(g);
+  R=[[cA*cG-sA*sB*sG,-sA*cB,cA*sG+sA*sB*cG],[sA*cG+cA*sB*sG,cA*cB,sA*sG-cA*sB*cG],[-cB*sG,sB,cB*cG]];
+});
+const axes=()=>{const a=(window.orientation||0)*Math.PI/180;return[[Math.cos(a),-Math.sin(a),0],[Math.sin(a),Math.cos(a),0]]};
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function toWorld(sx,sy){
+  const[rt,up]=axes(),px=(sx-EW/2)/f,py=(H/2-sy)/f;
+  const d=[0,1,2].map(i=>rt[i]*px+up[i]*py-(i===2));
+  const w=R.map(row=>dot(row,d)),n=Math.hypot(...w);
+  return w.map(q=>q/n);
+}
+function toScreen(w){
+  const[rt,up]=axes(),m=[0,1,2].map(i=>R[0][i]*w[0]+R[1][i]*w[1]+R[2][i]*w[2]),z=-m[2];
+  return z<.2?null:{x:EW/2+dot(m,rt)/z*f,y:H/2-dot(m,up)/z*f};
+}
+
+function addWin(){if(R){active={d:toWorld(EW/2,H*.45),s:1,n:wins.length+1};wins.push(active)}}
+function addTube(){
+  if(vr){alert('YouTube works in phone mode only.');return}
+  const link=prompt('Paste a YouTube video link');
+  const id=link?.match(/(?:youtu\.be\/|v=|shorts\/|live\/)([\w-]{11})/)?.[1];
+  if(!id){if(link)alert('That is not a YouTube video link.');return}
+  addWin();
+  const el=document.createElement('iframe');
+  el.referrerPolicy='strict-origin-when-cross-origin';
+  el.allow='autoplay; encrypted-media; fullscreen';
+  el.src='https://www.youtube.com/embed/'+id+'?playsinline=1';
+  el.style.cssText='position:fixed;border:0;z-index:2';
+  document.body.appendChild(el);active.el=el;
+}
+function addPoint(){
+  const d=toWorld(EW/2,H/2);
+  if(d[2]>-.1)return;
+  if(pts.length===2)pts=[];
+  const t=height/-d[2];
+  pts.push({d,x:d[0]*t,y:d[1]*t});
+}
+const buttons=()=>['Window',measure?'Stop':'Measure','Clear','YouTube'].map((t,i)=>({t,i,x:EW*(.02+i*.245),y:H-70,w:EW*.225,h:46}));
+function press(p){
+  const b=buttons().find(b=>p.x>b.x&&p.x<b.x+b.w&&p.y>b.y&&p.y<b.y+b.h);
+  if(b){if(b.i===0)addWin();else if(b.i===1){measure=!measure;pts=[]}else if(b.i===2){wins.forEach(w=>w.el?.remove());wins=[];pts=[];active=null}else addTube();return}
+  if(measure){addPoint();return}
+  for(const w of [...wins].reverse()){
+    const q=toScreen(w.d);if(!q)continue;
+    const cy=w.el?q.y-EW*.14*w.s-18:q.y,half=w.el?22:EW*.16*w.s;
+    if(Math.abs(p.x-q.x)<EW*.25*w.s&&Math.abs(p.y-cy)<half){active=w;drag={w,x:q.x-p.x,y:q.y-p.y};return}
+  }
+}
+const move=p=>{if(drag)drag.w.d=toWorld(p.x+drag.x,p.y+drag.y)};
+c.onpointerdown=e=>{if(R)press({x:e.clientX%EW,y:e.clientY})};
+c.onpointermove=e=>move({x:e.clientX%EW,y:e.clientY});
+c.onpointerup=c.onpointercancel=()=>drag=null;
 
 async function start(mode){
-  vr=mode; msg.textContent='Loading, please wait…';
+  vr=mode;height=+$('h').value||130;
   try{
-    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:640,height:480},audio:false});
-    await v.play();
-    const {FilesetResolver,HandLandmarker}=await import(base+'/vision_bundle.mjs');
-    const files=await FilesetResolver.forVisionTasks(base+'/wasm');
-    tracker=await HandLandmarker.createFromOptions(files,{
-      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
-      runningMode:'VIDEO',numHands:2});
-    document.getElementById('ui').remove();
-    loop();
-  }catch(e){msg.textContent='Could not start: '+e.message+'. Allow the camera and reload.'}
+    if(window.DeviceOrientationEvent?.requestPermission && await DeviceOrientationEvent.requestPermission()!=='granted')throw Error('Motion not allowed');
+    msg.textContent='Loading, please wait…';
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640},height:{ideal:480},frameRate:{ideal:60}},audio:false});
+    for(const el of [v,$('v2')]){el.srcObject=s;await el.play()}
+    const{FilesetResolver,HandLandmarker}=await import(base+'/vision_bundle.mjs');
+    tracker=await HandLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(base+'/wasm'),{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:2});
+    document.body.classList.toggle('vr',vr);$('ui').remove();
+    requestAnimationFrame(loop);
+  }catch(e){msg.textContent=e.message+'. Reload and allow access.'}
 }
 document.querySelectorAll('button').forEach(b=>b.onclick=()=>start(b.dataset.vr==='1'));
 
-function loop(){
-  const W=c.width=innerWidth*1.5,H=c.height=innerHeight*1.5;
-  if(v.currentTime!==last){
-    last=v.currentTime;
-    hands=tracker.detectForVideo(v,performance.now()).landmarks;
-  }
-  const w=vr?W/2:W;
-  const k=Math.max(w/v.videoWidth,H/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;
-  const map=p=>({x:((w-vw)/2+p.x*vw)/w,y:((H-vh)/2+p.y*vh)/H});
-  const pinches=[];
-  for(const h of hands){
-    const d=(a,b)=>Math.hypot((h[a].x-h[b].x)*v.videoWidth,(h[a].y-h[b].y)*v.videoHeight);
-    if(d(4,8)<d(0,9)*.3) pinches.push(map({x:(h[4].x+h[8].x)/2,y:(h[4].y+h[8].y)/2}));
-  }
-  gesture(pinches,w,H);
-  for(let eye=0;eye<(vr?2:1);eye++){
-    x.save();x.translate(eye*w,0);x.beginPath();x.rect(0,0,w,H);x.clip();
-    x.drawImage(v,(w-vw)/2,(H-vh)/2,vw,vh);
-    const ww=w*.5*win.s,wh=ww*.6,left=win.x*w-ww/2,top=win.y*H-wh/2;
-    x.fillStyle=drag?'rgba(127,224,208,.85)':'rgba(16,36,58,.8)';
-    x.fillRect(left,top,ww,wh);
-    x.fillStyle='#fff';x.textAlign='center';x.font=`${ww*.08}px sans-serif`;
-    x.fillText('My window  '+Math.round(win.s*100)+'%',win.x*w,win.y*H);
-    x.fillStyle='#7fe0d0';
-    for(const h of hands) for(const p of h){const q=map(p);x.fillRect(q.x*w-3,q.y*H-3,6,6)}
-    x.restore();
-  }
-  requestAnimationFrame(loop);
+function panel(px,py,w,h,fill){
+  const r=Math.min(18,h/3);x.beginPath();x.moveTo(px+r,py);
+  x.arcTo(px+w,py,px+w,py+h,r);x.arcTo(px+w,py+h,px,py+h,r);x.arcTo(px,py+h,px,py,r);x.arcTo(px,py,px+w,py,r);
+  x.fillStyle=fill;x.fill();x.strokeStyle='rgba(255,255,255,.5)';x.stroke();
 }
+function text(t,px,py,s){x.font=`600 ${s}px -apple-system,sans-serif`;x.fillStyle='#fff';x.textAlign='center';x.textBaseline='middle';x.fillText(t,px,py)}
 
-function gesture(p,w,H){
-  if(p.length===2){
-    drag=null;
-    const dist=Math.hypot((p[0].x-p[1].x)*w,(p[0].y-p[1].y)*H)||1;
-    zoom??={dist,s:win.s};
-    win.s=Math.min(2,Math.max(.4,zoom.s*dist/zoom.dist));
-    return;
+function loop(now){
+  requestAnimationFrame(loop);
+  const d=devicePixelRatio>2?2:devicePixelRatio;
+  W=innerWidth;H=innerHeight;EW=vr?W/2:W;
+  if(c.width!==Math.round(W*d)||c.height!==Math.round(H*d)){c.width=W*d;c.height=H*d}
+  x.setTransform(d,0,0,d,0,0);x.clearRect(0,0,W,H);
+  const k=Math.max(EW/v.videoWidth,H/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;
+  f=Math.max(vw,vh)/2/Math.tan(32*Math.PI/180);
+  if(now-lastDet>66){lastDet=now;hands=tracker.detectForVideo(v,now).landmarks}
+  const map=p=>({x:(EW-vw)/2+p.x*vw,y:(H-vh)/2+p.y*vh});
+  const pin=[];
+  for(const h of hands){
+    const a=map(h[4]),b=map(h[8]),o=map(h[0]),m=map(h[9]);
+    if(Math.hypot(a.x-b.x,a.y-b.y)<Math.hypot(o.x-m.x,o.y-m.y)*.35)pin.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
   }
-  zoom=null;
-  if(p.length!==1){drag=null;return}
-  const q=p[0],hw=.25*win.s,hh=w*.15*win.s/H;
-  if(!drag&&Math.abs(q.x-win.x)<hw&&Math.abs(q.y-win.y)<hh) drag={x:win.x-q.x,y:win.y-q.y};
-  if(drag){win.x=q.x+drag.x;win.y=q.y+drag.y}
+  if(R){
+    if(pin.length===2&&active){
+      drag=null;const q=Math.hypot(pin[0].x-pin[1].x,pin[0].y-pin[1].y)||1;
+      zoom??={q,s:active.s};active.s=Math.min(2.5,Math.max(.4,zoom.s*q/zoom.q));
+    }else{
+      zoom=null;
+      if(pin.length===1){if(!was)press(pin[0]);else move(pin[0])}
+      else if(was)drag=null;
+    }
+    was=pin.length>0;
+  }
+  for(let eye=0;eye<(vr?2:1);eye++){
+    x.save();x.translate(eye*EW,0);x.beginPath();x.rect(0,0,EW,H);x.clip();
+    if(!R)text('Waiting for motion sensor…',EW/2,H/2,16);
+    else{
+      for(const w of wins){
+        const q=toScreen(w.d);if(w.el)w.el.style.display=q?'block':'none';if(!q)continue;
+        if(w.el){
+          const tw=EW*.5*w.s,th=tw*9/16;
+          Object.assign(w.el.style,{left:q.x-tw/2+'px',top:q.y-th/2+'px',width:tw+'px',height:th+'px'});
+          panel(q.x-tw/2,q.y-th/2-36,tw,36,'rgba(60,110,170,.85)');text('Drag here',q.x,q.y-th/2-18,13);continue;
+        }
+        const ww=EW*.5*w.s,wh=EW*.32*w.s;
+        panel(q.x-ww/2,q.y-wh/2,ww,wh,w===active?'rgba(60,110,170,.75)':'rgba(20,30,45,.65)');
+        text('Window '+w.n,q.x,q.y-wh*.28,ww*.08);
+        text(new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),q.x,q.y+wh*.1,ww*.18);
+      }
+      if(measure){
+        const s=pts.map(p=>toScreen(p.d));
+        x.strokeStyle='#ffd60a';x.lineWidth=2;x.beginPath();x.arc(EW/2,H/2,12,0,7);x.stroke();
+        for(const q of s)if(q){x.fillStyle='#ffd60a';x.beginPath();x.arc(q.x,q.y,7,0,7);x.fill()}
+        if(s[0]&&s[1]){x.beginPath();x.moveTo(s[0].x,s[0].y);x.lineTo(s[1].x,s[1].y);x.stroke()}
+        const label=pts.length===2?'About '+Math.round(Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y))+' cm':'Aim circle at floor, tap to mark point '+(pts.length+1);
+        panel(EW*.05,60,EW*.9,44,'rgba(0,0,0,.6)');text(label,EW/2,82,pts.length===2?20:13);
+      }
+      for(const b of buttons()){panel(b.x,b.y,b.w,b.h,'rgba(30,40,55,.75)');text(b.t,b.x+b.w/2,b.y+b.h/2,13)}
+    }
+    x.fillStyle='#7fe0d0';for(const h of hands)for(const i of[4,8]){const q=map(h[i]);x.beginPath();x.arc(q.x,q.y,7,0,7);x.fill()}
+    x.lineWidth=1;x.restore();
+  }
 }
-</script>
-</body>
-</html>
+</script></body></html>
